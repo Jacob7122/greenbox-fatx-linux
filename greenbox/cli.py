@@ -343,18 +343,18 @@ def _agree_to_erase(source: str):
     return device
 
 
-def _preloads(items, letter=None) -> dict:
+def _preloads(items, letter=None, option="--preload") -> dict:
     """["E=folder"] -> {"E": "folder"}"""
     found = {}
     for item in items or ():
         name, equals, path = item.partition("=")
         key = name.strip().rstrip(":").upper()
         if not equals or not key or not path:
-            raise FatxError(f"--preload {item!r} should look like E=folder or E=file.zip")
+            raise FatxError(f"{option} {item!r} should look like E=folder or E=file.zip")
         if key in found:
-            raise FatxError(f"--preload names partition {key} twice")
+            raise FatxError(f"{option} names partition {key} twice")
         if letter and key != letter:
-            raise FatxError(f"--preload {key} does not belong to the partition being formatted")
+            raise FatxError(f"{option} {key} does not belong to the partition being formatted")
         found[key] = path
     return found
 
@@ -435,6 +435,71 @@ def cmd_format(args) -> int:
             disk.format_partition(letter, cluster_size=args.cluster_size)
     print("formatted")
     return 0
+
+
+def _print_checks(checks) -> None:
+    for c in checks:
+        print(f"{c.level.upper():<5}{clean(c.text)}")
+
+
+def cmd_build(args) -> int:
+    from . import builder
+    sources = {}
+    if args.kit:
+        sources = builder.read_kit(args.kit)
+        for name in builder.kit_leftovers(args.kit):
+            print(f"not used from the kit: {clean(name)}", file=sys.stderr)
+    sources.update(_preloads(args.files, option="--from"))
+    folders = not args.no_folders
+    if args.check:
+        if args.preset or args.f_size is not None or args.g_size is not None or args.dry_run:
+            raise FatxError("--check only looks at files; leave out the layout options and --dry-run")
+        if args.target and sources:
+            raise FatxError("--check looks at either one SOURCE or at --kit and --from")
+        if sources or (args.target and os.path.isdir(args.target)):
+            checks = builder.inspect(sources or builder.read_kit(args.target), args.mode, folders)
+        elif args.target:
+            with contextlib.closing(open_disk(args.target)) as disk:
+                checks = builder.inspect_disk(disk, args.mode)
+        else:
+            raise FatxError("name a kit folder, a disk or a disk image to check")
+        _print_checks(checks)
+        return 1 if any(c.level == "stop" for c in checks) else 0
+    if not args.target:
+        raise FatxError("name the disk or disk image to build")
+    if not args.mode:
+        raise FatxError(f"--mode is needed: {' or '.join(builder.MODES)}")
+    preset = args.preset
+    if preset is None and (args.f_size is not None or args.g_size is not None):
+        preset = "table-custom"
+    with contextlib.closing(open_disk(args.target, writable=not args.dry_run)) as disk:
+        with long_job() as job:
+            plan = builder.make_plan(disk.io.size, preset, sources, args.mode, folders,
+                                     f_size=args.f_size, g_size=args.g_size, cancel=job["cancel"])
+        for p in plan.partitions:
+            print(f"  {p.letter:<5} {human(p.size):>10}  {p.cluster_size >> 10}K clusters")
+        if plan.folders:
+            print(f"  new folders: {', '.join(plan.folders)}")
+        _print_checks(plan.checks)
+        if not plan.can_build:
+            raise FatxError("this cannot be built; nothing was written")
+        if args.dry_run:
+            print("dry run: nothing was written")
+            return 0
+        # Only an image can be erased without typing its name.
+        confirm(f"Erase EVERYTHING on {args.target} and build an Xbox disk with {plan.files:,} files "
+                f"({human(plan.bytes)}).", os.path.basename(args.target),
+                args.yes and os.path.isfile(args.target))
+        with long_job() as job:
+            report = builder.build(disk, plan, **job)
+    for item in report.skipped:
+        print(f"skipped (link or special file): {clean(item)}", file=sys.stderr)
+    print(f"{report.files:,} files ({human(report.bytes)}) written and verified")
+    print("The finished disk:")
+    _print_checks(report.checks)
+    for text in report.problems:
+        print(f"PROBLEM {clean(text)}", file=sys.stderr)
+    return 0 if report.ok else 1
 
 
 def _partition(disk: Disk, text: str):
@@ -639,23 +704,48 @@ def cmd_eeprom(args) -> int:
 
 def cmd_security(args) -> int:
     from . import atasec
+    locking, file = args.action == "lock", args.recovery_file
+    if locking and not file:
+        raise FatxError("lock needs --recovery-file FILE, a new file that will hold the password")
+    if locking and os.path.lexists(file):
+        raise FatxError(f"{file} already exists; choose a new name for the recovery file")
+    if file and args.eeprom and not locking:
+        raise FatxError("give either --recovery-file or --eeprom")
     state = atasec.status(args.source)
     if args.action != "status":
         # An argument would show up in the process list, so the key is typed or comes from a file.
         from . import eeprom
-        if args.eeprom:
+        if file and not locking:
+            key = None
+        elif args.eeprom:
             key = _read_eeprom(args.eeprom).hdd_key
             if key is None:
                 raise FatxError(f"{args.eeprom} has no readable hard disk key")
         else:
             key = eeprom.parse_hdd_key(getpass.getpass("Hard disk key of the console (hidden): "))
-        password = eeprom.hdd_password(key, state.model, state.serial)
-        if args.action == "unlock":
+            # Nothing else can tell a mistyped key from the right one.
+            if locking and key != eeprom.parse_hdd_key(getpass.getpass("The same key again: ")):
+                raise FatxError("the two keys differ; nothing was changed")
+        password = eeprom.hdd_password(key, state.model, state.serial) if key else \
+            atasec.load_recovery(file, state)
+        if locking:
+            # Always typed, --yes or not: the wrong key here shuts out the right console.
+            file = os.path.abspath(file)
+            confirm(f"Lock {args.source} ({clean(state.model)}, serial {clean(state.serial.strip())}) with a "
+                    "password made from this console's key.\n"
+                    "Nothing on the disk changes, and it stays readable until it loses power or is reset. After that "
+                    "only this console, or someone with the key or the recovery file, can open it.\n"
+                    f"The password will be saved in {clean(file)}. Keep a copy away from this disk.",
+                    args.source, False, "Keep the disk's power on, and the computer awake, until this is done.")
+            state = atasec.lock(args.source, password, file, power_cycled=args.power_cycled)
+            print(f"The password is set. The disk stays readable until it loses power or is reset, "
+                  f"then it is locked.\nRecovery file: {clean(file)}\n{atasec.LOCKED_NOTE}")
+        elif args.action == "unlock":
             state = atasec.unlock(args.source, password, power_cycled=args.power_cycled)
         else:
             confirm(f"Remove the password from {args.source} ({clean(state.model)}).\n"
-                    "An unmodified console will not accept the disk without it, and Greenbox cannot "
-                    "put it back.", args.source, args.yes)
+                    "An unmodified console will not accept the disk without it.", args.source, args.yes,
+                    "Only that console's key can put it back.")
             state = atasec.disable(args.source, password, power_cycled=args.power_cycled)
     print("EXPERIMENTAL: this has not been tried on a real drive", file=sys.stderr)
     print(f"{clean(state.model.strip())}")
@@ -749,6 +839,23 @@ def build_parser() -> argparse.ArgumentParser:
     p2.add_argument("--preload", action="append", metavar="E=FOLDER",
                     help="fill a partition from a folder or zip file; can be repeated")
 
+    p = add("build", cmd_build, "erase a disk and prepare it for a modified console from your own files",
+            source=False)
+    p.add_argument("target", nargs="?", metavar="TARGET",
+                   help="disk or existing image; with --check, a kit folder, disk or image")
+    p.add_argument("--mode", choices=["modchip", "softmod"], help="how the console is modified")
+    p.add_argument("--kit", metavar="FOLDER", help="folder with subfolders named C, E, F or G")
+    p.add_argument("--from", dest="files", action="append", metavar="C=PATH",
+                   help="folder or zip for one partition, instead of the kit's; can be repeated")
+    p.add_argument("--preset", choices=["stock", "f-only-no-table", "table-split", "table-f-max",
+                                        "table-custom"], help="layout; without it, no partition table")
+    p.add_argument("--f-size", type=parse_size)
+    p.add_argument("--g-size", type=parse_size)
+    p.add_argument("--no-folders", action="store_true", help="do not add the usual empty folders")
+    p.add_argument("--dry-run", action="store_true", help="show the plan and write nothing")
+    p.add_argument("--check", action="store_true", help="only look at the files; write nothing")
+    p.add_argument("--yes", action="store_true", help="do not ask (disk images only)")
+
     p = add("backup", cmd_backup, "copy a whole disk or one partition to an image file")
     p.add_argument("dest", metavar="FILE")
     p.add_argument("--partition", metavar="LETTER")
@@ -803,14 +910,16 @@ def build_parser() -> argparse.ArgumentParser:
     p = add("eeprom", cmd_eeprom, "show a console's EEPROM backup", source=False)
     p.add_argument("file")
     p.add_argument("--show-key", action="store_true", help="print the secret keys, too")
-    p = add("security", cmd_security, "EXPERIMENTAL: state of the disk's password; unlock or remove it",
+    p = add("security", cmd_security, "EXPERIMENTAL: state of the disk's password; lock, unlock or remove it",
             source=False)
-    p.add_argument("action", choices=["status", "unlock", "disable"])
+    p.add_argument("action", choices=["status", "lock", "unlock", "disable"])
     p.add_argument("source", metavar="DISK")
     p.add_argument("--eeprom", metavar="FILE", help="take the key from here instead of asking")
+    p.add_argument("--recovery-file", metavar="FILE", help="lock: the new file to save the password in; "
+                   "unlock, disable: take the password from this file")
     p.add_argument("--power-cycled", action="store_true",
                    help="the drive was off and on since the last failed attempt")
-    p.add_argument("--yes", action="store_true", help="do not ask")
+    p.add_argument("--yes", action="store_true", help="do not ask (lock always asks)")
     add("health", cmd_health, "show the condition of a disk")
     p = add("mount", cmd_mount, "show the disk as a folder")
     p.add_argument("mountpoint")

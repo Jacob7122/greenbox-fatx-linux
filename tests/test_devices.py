@@ -83,7 +83,7 @@ class Foreign(Blank):
 
     def test_no_metadata_is_not_clean(self):
         self.udev = None
-        self.assertIn("udev has no data", self.of(disk("sdq"))[0])
+        self.assertIn("udev has no current data", self.of(disk("sdq"))[0])
         self.udev = {}
         for column in ("pttype", "fstype"):
             root = disk("sdq")
@@ -102,6 +102,25 @@ class UdevFile(unittest.TestCase):
         self.assertIsNone(self.read("E:ID_MODEL=x\n"))
         with mock.patch("builtins.open", side_effect=FileNotFoundError):
             self.assertIsNone(devices._udev("8:0"))
+
+
+class Recheck(unittest.TestCase):
+    def test_waits_for_newer_data(self):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(devices, "_UDEV_DIR", tmp), \
+                mock.patch.object(devices, "_RECHECK_DIR", tmp + "/recheck"):
+            db, note = Path(tmp, "b8:0"), Path(tmp, "recheck", "8:0")
+            db.write_text("I:1\n")
+            self.assertTrue(devices.wait_examined("8:0", 0))        # never unlocked here
+            note.parent.mkdir()
+            note.touch()
+            for age, fresh in ((-1, False), (0, False), (1, True)):
+                os.utime(db, ns=(0, note.stat().st_mtime_ns + age * 10 ** 9))
+                self.assertEqual(devices.wait_examined("8:0", 0), fresh)
+                self.assertEqual(devices._udev("8:0"), {} if fresh else None)
+            db.unlink()
+            self.assertFalse(devices.wait_examined("8:0", 0))
+            with mock.patch.object(devices.os, "stat", side_effect=PermissionError):
+                self.assertIsNone(devices._udev("8:0"))
 
 
 class Scan(Blank):

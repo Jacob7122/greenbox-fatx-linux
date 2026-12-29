@@ -381,6 +381,52 @@ class Cli(unittest.TestCase):
             self.ok("security", "disable", "/dev/sdq", stdin="/dev/sdq\n")
             disable.assert_called_once_with("/dev/sdq", password, power_cycled=False)
 
+    def test_security_lock(self):
+        from greenbox import atasec, eeprom
+        state = atasec.Security(True, False, False, False, False, "MODEL", "SERIAL")
+        password = eeprom.hdd_password(b"\xab" * 16, "MODEL", "SERIAL")
+        file = self.dir / "recovery.json"
+        args = ("security", "lock", "/dev/sdq", "--recovery-file", file)
+        with mock.patch.object(atasec, "status", return_value=state) as status, \
+                mock.patch.object(atasec, "lock", return_value=state) as lock, \
+                mock.patch.object(atasec, "unlock", return_value=state) as unlock, \
+                mock.patch.object(cli.getpass, "getpass", return_value="ab" * 16) as getpass:
+            self.assertIn("--recovery-file", self.fails("security", "lock", "/dev/sdq"))
+            file.write_text("old")
+            self.assertIn("already exists", self.fails(*args))
+            file.unlink()
+            status.assert_not_called()
+            for extra in ((), ("--yes",)):      # --yes does not replace typing the disk's name
+                for typed in ("", "yes\n", "/dev/sdb\n"):
+                    self.fails(*args, *extra, stdin=typed)
+            lock.assert_not_called()
+            code, out, err = self.run_cli(*args, "--yes", stdin="/dev/sdq\n")
+            self.assertEqual(code, 0, err)
+            lock.assert_called_once_with("/dev/sdq", password, str(file), power_cycled=False)
+            self.assertIn("until it loses power", out)
+            self.assertIn(atasec.LOCKED_NOTE, out)
+            self.assertIn("serial SERIAL", err)
+            # A key that is typed must be typed the same way twice.
+            lock.reset_mock()
+            with mock.patch.object(cli.getpass, "getpass", side_effect=["ab" * 16, "ac" * 16]):
+                self.assertIn("differ", self.fails(*args, stdin="/dev/sdq\n"))
+            lock.assert_not_called()
+            for text in (out, err):
+                self.assertNotIn(password.hex()[:40], text)
+                self.assertNotIn("abab", text)
+            # The saved file stands in for the key.
+            getpass.reset_mock()
+            atasec.save_recovery(file, state, password)
+            self.ok("security", "unlock", "/dev/sdq", "--recovery-file", file)
+            unlock.assert_called_once_with("/dev/sdq", password, power_cycled=False)
+            getpass.assert_not_called()
+            self.fails("security", "unlock", "/dev/sdq", "--recovery-file", file, "--eeprom", file)
+            status.return_value = dataclasses.replace(state, serial="OTHER")
+            self.assertIn("another drive", self.fails("security", "unlock", "/dev/sdq", "--recovery-file", file))
+            lock.side_effect = atasec.LockFailed("Keep the drive's power ON")
+            self.assertIn("power ON", self.fails("security", "lock", "/dev/sdq", "--recovery-file",
+                                                 self.dir / "new", stdin="/dev/sdq\n"))
+
     def test_health(self):
         info = {"model": "ST\x1b", "serial": "1", "firmware": "2", "note": "",
                 "smart": {"passed": False, "temperature_c": 30, "power_on_hours": None,

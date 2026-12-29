@@ -719,6 +719,7 @@ class MainWindow(ToolsMixin, QMainWindow):
         a("table", "Partition &Table...", self.show_table)
         a("undo_repair", "&Undo a Repair...", self.undo_repair)
         a("format_disk", "Format &Whole Disk...", self.format_disk)
+        a("build", "Build &Xbox Drive...", self.build_drive)
         a("details", "Drive Details and &Health...", self.show_details)
         a("sectors", "&View Sectors...", self.show_sectors)
         a("eeprom", "Console &EEPROM...", self.show_eeprom)
@@ -923,7 +924,7 @@ class MainWindow(ToolsMixin, QMainWindow):
             head = menu.addSection("Partition")
             self._fill(menu, partition[:3] + partition[4:])
             menu.addSection("Whole disk")
-            self._fill(menu, ("mount", "backup", "restore", "table", "undo_repair", "format_disk"))
+            self._fill(menu, ("mount", "backup", "restore", "table", "undo_repair", "format_disk", "build"))
             menu.addSection("Look closer")
             self._fill(menu, ("details", "sectors"))
             menu.addSection("Console")
@@ -1843,6 +1844,10 @@ class MainWindow(ToolsMixin, QMainWindow):
         self.run("Unmounting", lambda _task: mounted.unmount(), lambda _: gone(), writes=True, cancellable=False, failed=gone)
 
     # ---- window events
+
+    def build_drive(self):
+        from .gui_build import build_drive  # it builds on the widgets of this module
+        build_drive(self)
 
     def about(self):
         QMessageBox.about(self, f"About {APP}", f"<b>{APP}</b><p>Manages original Xbox (FATX) hard drives and disk images "

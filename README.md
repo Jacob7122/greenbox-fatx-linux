@@ -21,9 +21,10 @@ Greenbox opens original Xbox (FATX) hard drives, memory unit images and disk ima
 - Make disk images and memory unit images
 - Read a console's EEPROM backup
 - Show drive details, drive health and raw sectors
-- **Experimental:** unlock an Xbox drive with its own console's EEPROM backup or hard disk key
+- Build a drive for a modified console step by step: format it, copy your own files on, and check every copy
+- **Experimental:** lock or unlock an Xbox drive with its own console's EEPROM backup or hard disk key
 
-It does not lock drives, and it does not support Xbox 360 drives.
+It does not support Xbox 360 drives.
 
 ## Install
 
@@ -55,9 +56,37 @@ This installs for your user only, under `~/.local`. Run it again to update; `./u
 3. Open it read-only first. Check that the partitions and files look right.
 4. Make a backup before you turn changes on.
 
-**About unlocking.** Unlocking lasts until the drive loses power. *Removing* the password is permanent in Greenbox: an unmodified console refuses a drive without its password, and Greenbox cannot put it back. Greenbox stops after one failed try, because drives accept only a few before they need a power cycle.
+**About unlocking.** Unlocking lasts until the drive loses power. *Removing* the password lasts until you lock the drive again, and an unmodified console refuses a drive without its password. Greenbox stops after one failed try, because drives accept only a few before they need a power cycle.
 
-Reading a drive's lock status and unlocking it run a small helper as root, after your system asks for your password. With `./install.sh`, that helper is in your home folder, where other programs you run could change it. The system-wide package avoids this.
+## Lock a drive
+
+A console with its original BIOS, softmodded ones included, only accepts a drive locked with that console's own key. Most consoles with a modchip or custom BIOS don't need this.
+
+**This is experimental and has only been tested on simulated drives. A failed lock can leave you unable to use the drive, so try it on a spare one first.**
+
+You need the console's EEPROM backup or hard disk key. Use the drive password window in the Tools menu, or:
+
+```
+greenbox security lock /dev/sdX --eeprom eeprom.bin --recovery-file drive.json
+```
+
+Greenbox saves the password to the recovery file before it touches the drive, then sets the password, checks that the drive accepts it, and sets it again. Keep a copy of the recovery file on another device: it can unlock that drive on any PC. Treat it like a password.
+
+If Greenbox says the check failed, **leave the drive powered on** and follow the message.
+
+A successful check can't rule out every adapter fault. Before you rely on a locked drive, copy your data off it, turn its power off and on, and unlock it with the recovery file. The drive also locks itself if the computer sleeps or restarts.
+
+Reading a drive's lock status, locking and unlocking it run a small helper as root, after your system asks for your password. With `./install.sh`, that helper is in your home folder, where other programs you run could change it. The system-wide package avoids this.
+
+## Build a drive for a modified console
+
+Use **Tools > Build Xbox Drive**, or `greenbox build --help`. Greenbox formats the drive or a new disk image, copies your files on, compares every copy with the original and checks each partition.
+
+![Choosing files for each partition in the drive builder](docs/build.png)
+
+You supply the dashboard and softmod files. Greenbox contains no Microsoft or softmod files and can't tell you where to get them. The easiest way is one folder with subfolders named `C`, `E`, `F` and `G`.
+
+It warns about missing or damaged files, but a clean result is not a promise that the console will start: that depends on your console, BIOS and files.
 
 ## How your other disks are protected
 

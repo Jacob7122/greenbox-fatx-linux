@@ -21,7 +21,7 @@ except ImportError:
     raise unittest.SkipTest("PySide6 is not installed")
 
 from greenbox import eeprom, gui, gui_tools
-from greenbox.atasec import AttemptFailed, Security
+from greenbox.atasec import AttemptFailed, LockFailed, NotSent, Security, save_recovery
 from greenbox.devices import Device
 from greenbox.disk import create_image
 from greenbox.fatx import FatxError
@@ -646,6 +646,102 @@ class GuiTest(unittest.TestCase):
             self.assertFalse(dialog.cycled.isHidden())
             dialog.done(0)
         self.assertEqual((dialog.typed.text(), dialog.key), ("", None))
+
+    def test_lock_dialog(self):
+        found = [Device("/dev/fake2", "Xbox", 8 * 10**9, True, "sata", False, False)]
+        free = Security(True, False, False, False, False, "MODEL", "SER/IAL")
+        password = eeprom.hdd_password(bytes(16), "MODEL", "SER/IAL")
+        file = str(self.dir / "recovery.json")
+        with mock.patch.object(gui_tools.devices, "list_devices", return_value=found), \
+                mock.patch.object(gui_tools.atasec, "status", return_value=free) as status, \
+                mock.patch.object(gui_tools.QFileDialog, "getSaveFileName", return_value=(file, "")) as save, \
+                mock.patch.object(gui_tools.atasec, "lock") as lock:
+            dialog = gui_tools.SecurityDialog(self.win)
+            self.idle()
+            self.assertIn("Lock", dialog.windowTitle())
+            self.assertFalse(dialog.lock.isEnabled())
+            dialog.source.setCurrentIndex(1)
+            dialog.typed.setText("00" * 16)
+            dialog.read_button.click()
+            self.idle()
+            self.assertTrue(dialog.lock.isEnabled())
+            self.assertFalse(dialog.unlock.isEnabled() or dialog.remove.isEnabled())
+            # No file, a taken name, or "no" to the question: nothing happens.
+            save.return_value = ("", "")
+            dialog.lock.click()
+            save.return_value = (self.image, "")
+            dialog.lock.click()
+            self.assertIn("already exists", dialog.result.text())
+            self.assertEqual(self.win.questions, [])
+            save.return_value, self.win.answer = (file, ""), False
+            dialog.lock.click()
+            self.idle()
+            lock.assert_not_called()
+            self.assertIn("SERIAL", save.call_args[0][2])
+            # A refusal before anything was sent.
+            self.win.answer = True
+            lock.side_effect = NotSent("frozen")
+            dialog.lock.click()
+            self.idle()
+            lock.assert_called_once_with("/dev/fake2", password, file, power_cycled=False)
+            self.assertTrue(dialog.lock.isEnabled())
+            # A failure after something was sent: the old status no longer counts, and
+            # nothing suggests turning the power off.
+            lock.side_effect = LockFailed("keep the power ON")
+            dialog.lock.click()
+            self.idle()
+            self.assertIn("power ON", dialog.result.text())
+            self.assertFalse(dialog.lock.isEnabled())
+            self.assertTrue(dialog.cycled.isHidden())
+            self.assertIn("Read the status again", dialog.status.text())
+            dialog.read_button.click()
+            self.idle()
+            lock.side_effect, lock.return_value = None, Security(True, True, False, False, False, "MODEL", "SER/IAL")
+            dialog.lock.click()
+            self.idle()
+            self.assertIn(file, dialog.result.text())
+            self.assertIn("until it loses power", dialog.result.text())
+            self.assertIn(gui_tools.atasec.LOCKED_NOTE, dialog.result.text())
+            self.assertFalse(dialog.lock.isEnabled())
+            self.assertTrue(dialog.remove.isEnabled())
+            # Removal went wrong in a way that needs the power on: no offer to say it was off.
+            with mock.patch.object(gui_tools.atasec, "disable", side_effect=LockFailed("keep the power ON")):
+                dialog.remove.click()
+                self.idle()
+            self.assertIn("power ON", dialog.result.text())
+            self.assertTrue(dialog.cycled.isHidden())
+            self.assertFalse(dialog.remove.isEnabled())
+            self.assertEqual(self.win.errors, [])
+            dialog.done(0)
+        self.assertEqual((dialog.typed.text(), dialog.key, dialog.password), ("", None, None))
+
+    def test_recovery_file_as_key(self):
+        found = [Device("/dev/fake2", "Xbox", 8 * 10**9, True, "sata", False, False)]
+        locked = Security(True, True, True, False, False, "MODEL", "SERIAL")
+        path, password = self.dir / "r.json", bytes(range(32))
+        save_recovery(path, locked, password)
+        with mock.patch.object(gui_tools.devices, "list_devices", return_value=found), \
+                mock.patch.object(gui_tools.atasec, "status", return_value=locked) as status, \
+                mock.patch.object(gui_tools.atasec, "unlock", return_value=locked) as unlock:
+            dialog = gui_tools.SecurityDialog(self.win)
+            self.idle()
+            dialog.source.setCurrentIndex(dialog.source.findData("recovery"))
+            dialog.recovery.edit.setText(str(path))
+            self.assertIn("status", dialog.key_note.text())
+            self.assertFalse(dialog.unlock.isEnabled())
+            status.return_value = Security(True, True, True, False, False, "MODEL", "OTHER")
+            dialog.read_button.click()
+            self.idle()
+            self.assertIn("another drive", dialog.key_note.text())
+            self.assertFalse(dialog.unlock.isEnabled())
+            status.return_value = locked
+            dialog.read_button.click()
+            self.idle()
+            dialog.unlock.click()
+            self.idle()
+            unlock.assert_called_once_with("/dev/fake2", password, power_cycled=False)
+            dialog.done(0)
+        self.assertIsNone(dialog.password)
 
     def test_tools_say_why_they_are_off(self):
         reasons = lambda name: self.win.actions_by_name[name].toolTip()

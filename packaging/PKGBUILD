@@ -1,6 +1,6 @@
 # Local build: run "makepkg -si" from this folder inside the Greenbox source tree.
 pkgname=greenbox
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="Original Xbox FATX drive manager"
 arch=('any')

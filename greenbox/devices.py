@@ -10,6 +10,7 @@ import os
 import re
 import stat
 import subprocess
+import time
 from dataclasses import dataclass, field
 
 from . import udisks_lite
@@ -38,6 +39,9 @@ class Device:
     # What is on it besides Xbox data, e.g. "sda2 238.5G ntfs". Never empty when
     # the contents could not be determined.
     foreign: list[str] = field(default_factory=list)
+    # foreign says only that the contents could not be determined. A drive locked
+    # with a password looks like this, because nothing can be read from it.
+    unknown: bool = False
 
 
 _COLUMNS = "NAME,PATH,MAJ:MIN,MODEL,SIZE,TYPE,RM,HOTPLUG,TRAN,FSTYPE,UUID,LABEL,PTTYPE,"
@@ -46,6 +50,10 @@ _ALWAYS_SYSTEM = {"zfs_member"}
 _ALWAYS_BUSY = {"jbd", "xfs_external_log", "bcache", "drbd", "ceph_bluestore",
                 "mpath_member", "vmfs_volume_member"}
 _LVM = {"lvm2_member", "lvm1_member"}
+_UDEV_DIR = "/run/udev/data"
+# atasec's root helper leaves a file here, named after the disk's number, when it
+# unlocks a drive: older udev data was gathered while nothing could be read.
+_RECHECK_DIR = "/run/greenbox-recheck"
 
 
 def _run_lsblk() -> dict:
@@ -94,11 +102,38 @@ def _kernel_sources() -> set[str]:
     return found
 
 
+def _recheck_pending(number: str) -> bool:
+    """Whether udev has not examined a disk again since it was unlocked."""
+    try:
+        note = os.stat(f"{_RECHECK_DIR}/{number}").st_mtime_ns
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    try:    # udev replaces this file each time it examines the disk
+        return os.stat(f"{_UDEV_DIR}/b{number}").st_mtime_ns <= note
+    except OSError:
+        return True
+
+
+def wait_examined(number: str, seconds: float = 10) -> bool:
+    """Give udev time to examine a disk that was just unlocked. False if it did
+    not: the disk then keeps counting as unknown."""
+    end = time.monotonic() + seconds
+    while _recheck_pending(number):
+        if time.monotonic() >= end:
+            return False
+        time.sleep(0.1)
+    return True
+
+
 def _udev(number: str) -> dict[str, str] | None:
     """udev's properties for a disk, or None if udev has not examined it.
     lsblk shows a blank disk and an unexamined one alike."""
+    if _recheck_pending(number):    # before reading, in case udev is just finishing
+        return None
     try:
-        with open(f"/run/udev/data/b{number}", encoding="utf-8", errors="replace") as f:
+        with open(f"{_UDEV_DIR}/b{number}", encoding="utf-8", errors="replace") as f:
             lines = f.read().splitlines()
     except OSError:
         return None
@@ -116,7 +151,8 @@ def _short_size(n: int) -> str:
     raise AssertionError
 
 
-def _foreign(root: dict, below: list[dict], number: str) -> list[str]:
+def _foreign(root: dict, below: list[dict], number: str) -> tuple[list[str], bool]:
+    """What is on the disk, and whether that is only a guess for want of data."""
     def describe(node, what):
         text = f"{node['path'].rsplit('/', 1)[1]} {_short_size(int(node.get('size') or 0))} {what}"
         if node.get("label"):
@@ -137,10 +173,14 @@ def _foreign(root: dict, below: list[dict], number: str) -> list[str]:
     for node in below:
         found.append(describe(node, node.get("fstype") or node.get("parttypename")
                               or "unknown content"))
-    if not found and (udev is None or "pttype" not in root or "fstype" not in root):
-        found.append(describe(root, "contents unknown (udev has no data about this disk, "
-                                    "so it may not be blank)"))
-    return found
+    # What udev saw while the drive was locked says nothing about its contents.
+    locked = known.get("ID_ATA_FEATURE_SET_SECURITY_LOCKED") == "1"
+    unknown = not found and (udev is None or locked or "pttype" not in root or "fstype" not in root)
+    if unknown:
+        why = ("the drive was locked with a password when udev examined it" if locked else
+               "udev has no current data about this disk")
+        found.append(describe(root, f"contents unknown ({why}, so it may not be blank)"))
+    return found, unknown
 
 
 def _truth(value) -> bool:
@@ -217,6 +257,7 @@ def _scan(tree: dict, sources: set[str]) -> list[tuple[Device, str]]:
                 or (lvm_active and bool(types & _LVM)))
         number = str(root.get("maj:min") or "").strip()
         inner = {n["path"]: n for n in nodes if n["path"] in below - {path}}
+        foreign, unknown = _foreign(root, list(inner.values()), number)
         result.append((Device(
             path=path,
             model=" ".join((root.get("model") or "").split()) or "Unknown disk",
@@ -224,7 +265,7 @@ def _scan(tree: dict, sources: set[str]) -> list[tuple[Device, str]]:
             removable=_truth(root.get("rm")) or _truth(root.get("hotplug")),
             transport=root.get("tran") or "",
             in_use=busy, is_system=system,
-            foreign=_foreign(root, list(inner.values()), number)), number))
+            foreign=foreign, unknown=unknown), number))
     return result
 
 
@@ -249,22 +290,27 @@ def _find(path: str) -> tuple[Device, str]:
     raise FatxError(f"{path} is not a whole disk that Greenbox can use")
 
 
-def _refuse_write(device: Device, allow_foreign: bool) -> None:
+def _refuse_write(device: Device, allow_foreign: bool, allow_unknown: bool = False) -> None:
     if device.is_system:
         raise ReadOnly(f"{device.path} holds a mounted filesystem or swap; "
                        "Greenbox will not write to it")
     if device.in_use:
         raise ReadOnly(f"{device.path} is in use by another program or volume; "
                        "Greenbox will not write to it")
-    if device.foreign and not allow_foreign:
+    if device.foreign and not allow_foreign and not (allow_unknown and device.unknown):
         raise ForeignDisk(device.path, device.foreign)
 
 
-def check_writable(path: str, *, allow_foreign: bool = False) -> tuple[Device, str]:
+def check_writable(path: str, *, allow_foreign: bool = False,
+                   allow_unknown: bool = False) -> tuple[Device, str]:
     """The checks open_device makes before writing, for code that changes a disk
-    some other way. Returns the disk and its device number, for _check_fd."""
+    some other way. Returns the disk and its device number, for _check_fd.
+
+    allow_unknown accepts a disk whose contents could not be determined, but not
+    one known to hold PC data. It is only for removing a drive's password: that
+    writes no contents, and a locked drive cannot be examined."""
     device, number = _find(path)
-    _refuse_write(device, allow_foreign)
+    _refuse_write(device, allow_foreign, allow_unknown)
     return device, number
 
 

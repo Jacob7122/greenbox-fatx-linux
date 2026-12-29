@@ -357,6 +357,9 @@ def _run(io, sources, wipe_range, targets, do_format, get_volume, progress, canc
             raise Cancelled("cancelled; the old contents are already erased, so format again "
                             "before using it") from None
         raise
+    except FatxError as e:
+        e.erased = started  # lets the caller say whether the old contents are gone
+        raise
     return [x for s in sources.values() for x in s.skipped]
 
 

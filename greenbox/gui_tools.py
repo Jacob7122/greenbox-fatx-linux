@@ -1269,22 +1269,30 @@ class EepromDialog(ToolDialog):
 
 def security_text(state):
     if not state.supported:
-        return "This drive has no ATA security, so there is nothing to unlock."
+        return "This drive has no ATA security, so it can be neither locked nor unlocked."
     text = ("Locked. Its contents cannot be read until it is unlocked." if state.locked else
-            "Unlocked for now. It locks again when it loses power." if state.enabled else "This drive has no password.")
-    if state.frozen:
+            "Has a password, but is unlocked for now. It locks when it loses power or is reset." if state.enabled else "This drive has no password.")
+    if state.frozen and state.enabled and not state.locked:
+        text += " It is frozen, so the password cannot be removed until its power has been off."
+    elif state.frozen:
         text += " It is frozen: disconnect and reconnect its power while Linux is running, then read the status again."
     if state.expired:
-        text += " It has had too many wrong passwords. Turn its power off and on before trying again."
+        text += (" It has had too many wrong passwords. Copy off anything you need before you turn its power off: after that only the "
+                 "right password opens it." if state.enabled and not state.locked else
+                 " It has had too many wrong passwords. Turn its power off and on before trying again.")
     return text
+
+
+RECOVERY_FILES = "Drive recovery files (*.json);;All files (*)"
 
 
 class SecurityDialog(ToolDialog):
     def __init__(self, window):
-        super().__init__("Unlock Drive (Experimental)", "Unlock an Xbox drive",
-                         "Experimental, and never tried on a real drive yet. Stock Xbox drives are locked with a password made from "
-                         "the console's own key. Use the EEPROM backup or key of the console this drive came from.", "", window, 560)
-        self.main, self.state, self.key = window, None, None
+        super().__init__("Lock or Unlock Drive (Experimental)", "Lock or unlock an Xbox drive",
+                         "Experimental, and never tried on a real drive yet. A console with its original BIOS needs its drive locked "
+                         "with a password made from the console's own key. Use the EEPROM backup or key of the console this drive "
+                         "belongs to.", "", window, 600)
+        self.main, self.state, self.key, self.password = window, None, None, None
         self.drive = QComboBox()
         self.drive.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
         self.read_button = QPushButton("Read status")
@@ -1295,7 +1303,9 @@ class SecurityDialog(ToolDialog):
         self.source = QComboBox()
         self.source.addItem("From an EEPROM backup", "file")
         self.source.addItem("Type the hard disk key", "key")
+        self.source.addItem("From a recovery file", "recovery")
         self.file = PathRow("", "open", "Open EEPROM Backup", "EEPROM backups (*.bin *.eep);;All files (*)")
+        self.recovery = PathRow("", "open", "Open Recovery File", RECOVERY_FILES)
         self.typed = QLineEdit()
         self.typed.setEchoMode(QLineEdit.Password)
         self.typed.setPlaceholderText("32 hexadecimal digits")
@@ -1306,6 +1316,7 @@ class SecurityDialog(ToolDialog):
         self.form.addRow("Key", self.source)
         self.form.addRow("", self.file)
         self.form.addRow("", self.typed)
+        self.form.addRow("", self.recovery)
         self.key_note = note_label()
         self.form.addRow("", self.key_note)
         self.cycled = QCheckBox("I have turned the drive's power off and on since the last failed try")
@@ -1315,6 +1326,7 @@ class SecurityDialog(ToolDialog):
         self.result = paragraph()
         self.result.hide()
         self.body.addWidget(self.result)
+        self.lock = self.buttons.addButton("Lock...", QDialogButtonBox.ActionRole)
         self.remove = self.buttons.addButton("Remove password...", QDialogButtonBox.ActionRole)
         self.unlock = self.buttons.addButton("Unlock", QDialogButtonBox.ActionRole)
         self.finish()
@@ -1323,6 +1335,8 @@ class SecurityDialog(ToolDialog):
         self.source.currentIndexChanged.connect(self._sync)
         self.file.edit.textChanged.connect(self._sync)
         self.typed.textChanged.connect(self._sync)
+        self.recovery.edit.textChanged.connect(self._sync)
+        self.lock.clicked.connect(self.ask_lock)
         self.unlock.clicked.connect(lambda: self.act("unlock"))
         self.remove.clicked.connect(lambda: self.act("disable"))
         self.finished.connect(self._forget_key)
@@ -1352,32 +1366,48 @@ class SecurityDialog(ToolDialog):
         self._sync()
 
     def _forget_key(self):
-        self.key = None
         self.typed.clear()
+        self.key = self.password = None
 
     def _sync(self):
-        by_file = self.source.currentData() == "file"
+        kind = self.source.currentData()
+        by_file, by_recovery = kind == "file", kind == "recovery"
         self.form.setRowVisible(self.file, by_file)
-        self.form.setRowVisible(self.typed, not by_file)
-        self.key, note = None, ""
+        self.form.setRowVisible(self.typed, kind == "key")
+        self.form.setRowVisible(self.recovery, by_recovery)
+        self.key, self.password, note = None, None, ""
         try:
             if by_file and self.file.edit.text().strip():
                 note = self.file.problem()
                 if not note:
                     self.key = read_eeprom(self.file.path()).hdd_key
                     note = "Key found. It is not shown here." if self.key else "This backup has no readable hard disk key."
-            elif not by_file and self.typed.text().strip():
+            elif by_recovery and self.recovery.edit.text().strip():
+                note = self.recovery.problem()
+                if not note and not self.state:
+                    note = "Read the drive's status, so that the file can be compared with the drive."
+                elif not note:
+                    self.password = atasec.load_recovery(self.recovery.path(), self.state)
+                    note = "This file belongs to this drive."
+            elif kind == "key" and self.typed.text().strip():
                 self.key = eeprom.parse_hdd_key(self.typed.text())
+            if self.key and self.state:
+                self.password = eeprom.hdd_password(self.key, self.state.model, self.state.serial)
         except FatxError as exc:
             note = sentences([str(exc)])
         self.key_note.setText(note)
         self.form.setRowVisible(self.key_note, bool(note))
         self.read_button.setEnabled(self.drive.count() > 0)
-        ready = bool(self.state and self.key and not self.state.frozen and not self.state.expired)
+        ready = bool(self.state and self.password and not self.state.frozen and not self.state.expired)
+        self.lock.setEnabled(ready and self.state.supported and not self.state.enabled and not by_recovery)
         self.unlock.setEnabled(ready and self.state.locked)
         self.remove.setEnabled(ready and self.state.enabled and not self.state.locked)
-        self.unlock.setToolTip("" if self.unlock.isEnabled() else "Needs the status of a locked drive, and the key.")
-        self.remove.setToolTip("" if self.remove.isEnabled() else "Needs an unlocked drive that has a password, and the key.")
+        self.lock.setToolTip("" if self.lock.isEnabled() else
+                             "Needs the status of a drive without a password, and the console's EEPROM backup or key.")
+        self.unlock.setToolTip("" if self.unlock.isEnabled() else
+                               "Needs the status of a locked drive, and the key or recovery file.")
+        self.remove.setToolTip("" if self.remove.isEnabled() else
+                               "Needs an unlocked drive that has a password, and the key or recovery file.")
 
     def _show_state(self, state):
         self.state = state
@@ -1395,14 +1425,61 @@ class SecurityDialog(ToolDialog):
         self.main.run("Reading the drive's status", lambda _task: atasec.status(path), self._show_state, cancellable=False,
                       over=self, failed=lambda error: self.status.setText(sentences([readable_error(error)])))
 
+    def ask_lock(self):
+        path, password, state = self.drive.currentData(), self.password, self.state
+        if not (path and password and state):
+            return
+        serial = re.sub(r"[^A-Za-z0-9-]+", "", state.serial) or "drive"
+        start = os.path.join(QSettings("Greenbox", "Greenbox").value("local", "") or os.path.expanduser("~"),
+                             stamped(f"xbox-drive-{serial}-password", ".json"))
+        file, _ = QFileDialog.getSaveFileName(self, "Save Recovery File", start, RECOVERY_FILES,
+                                              options=QFileDialog.DontConfirmOverwrite)
+        if not file:
+            return
+        file, typed = os.path.abspath(file), self.source.currentData() == "key"
+        if os.path.lexists(file):
+            self.say("A file with that name already exists. Choose a new name for the recovery file.")
+            return
+        if not self.main.ask(
+                f"Lock {self.drive.currentText()}?",
+                f"Drive serial number: {state.serial.strip()}\n\n"
+                "Use the key of the console that will use this drive. A console with its original BIOS refuses a drive locked with "
+                "another console's key." + (" Greenbox cannot tell whether a typed key is right, so check it again." if typed else "") +
+                "\n\nNothing on the drive changes, and it stays readable until it loses power or is reset. After that it opens only in that console, "
+                "or with its key or the recovery file.\n\n"
+                f"The password will be saved in {file}. Keep a copy away from this drive.\n\n"
+                "Leave the drive's power on, and the computer awake, until Greenbox says it is done.", "Lock drive", True):
+            return
+        cycled = self.cycled.isChecked()
+
+        def done(after):
+            self._show_state(after)
+            self.cycled.hide()
+            self.say("The password is set. The drive stays readable until it loses power or is reset, and then it is locked. "
+                     f"Recovery file: {file}\n\n{atasec.LOCKED_NOTE}")
+
+        def failed(error):
+            if isinstance(error, atasec.AttemptFailed):     # what was read before may no longer be true
+                self._forget_state()
+                self.status.setText("Read the status again to see whether the drive has a password.")
+            else:
+                self.cycled.setChecked(False)
+                self.cycled.show()
+            self.say(sentences([readable_error(error)]))
+
+        self.say("")
+        self.main.run("Locking the drive", lambda _task: atasec.lock(path, password, file, power_cycled=cycled),
+                      done, writes=True, cancellable=False, failed=failed, over=self,
+                      note="Do not disconnect the drive, turn off its power or let the computer sleep.")
+
     def act(self, kind):
-        path, key, state = self.drive.currentData(), self.key, self.state
-        if not (path and key and state):
+        path, password, state = self.drive.currentData(), self.password, self.state
+        if not (path and password and state):
             return
         if kind == "disable" and not self.main.ask(
-                "Remove the drive's password for good?",
-                "An unmodified console refuses a drive without its password, and Greenbox cannot put it back. Only do this for a "
-                "console with a modified BIOS.", "Remove password", True):
+                "Remove the drive's password?",
+                "A console with its original BIOS refuses a drive without its password. You can lock the drive again later, but only "
+                "with that console's EEPROM backup or key.", "Remove password", True):
             return
         cycled, call = self.cycled.isChecked(), atasec.unlock if kind == "unlock" else atasec.disable
 
@@ -1413,12 +1490,16 @@ class SecurityDialog(ToolDialog):
                      "list." if kind == "unlock" else "The password is gone.")
 
         def failed(error):
+            if isinstance(error, atasec.LockFailed):    # its power must stay on
+                self._forget_state()
+                self.status.setText("Read the status again to see whether the drive has a password.")
+            else:
+                self.cycled.setChecked(False)
+                self.cycled.show()
             self.say(sentences([readable_error(error)]))
-            self.cycled.setChecked(False)
-            self.cycled.show()
 
         self.main.run("Unlocking the drive" if kind == "unlock" else "Removing the password",
-                      lambda _task: call(path, eeprom.hdd_password(key, state.model, state.serial), power_cycled=cycled),
+                      lambda _task: call(path, password, power_cycled=cycled),
                       done, writes=True, cancellable=False, failed=failed, over=self)
 
 
