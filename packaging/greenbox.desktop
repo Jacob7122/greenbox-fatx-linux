@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Greenbox
+GenericName=Xbox Drive Manager
+Comment=Browse and manage original Xbox FATX drives and images
+Exec=greenbox
+Icon=greenbox
+Terminal=false
+Categories=System;Filesystem;
+Keywords=xbox;fatx;drive;image;
+StartupNotify=true

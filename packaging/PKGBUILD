@@ -1,0 +1,34 @@
+# Local build: run "makepkg -si" from this folder inside the Greenbox source tree.
+pkgname=greenbox
+pkgver=0.2.0
+pkgrel=1
+pkgdesc="Original Xbox FATX drive manager"
+arch=('any')
+license=('MIT')
+depends=('python>=3.11' 'util-linux')
+optdepends=('pyside6: graphical interface'
+            'python-gobject: open physical drives'
+            'udisks2: open physical drives'
+            'fuse3: mount drives and images')
+source=()
+
+package() {
+  local src="$startdir/.."
+  install -d "$pkgdir/usr/share/greenbox/greenbox"
+  (cd "$src/greenbox" && find . -type f ! -path '*/__pycache__/*' \
+    -exec install -Dm644 {} "$pkgdir/usr/share/greenbox/greenbox/{}" \;)
+  install -Dm644 "$src/greenbox/icon.svg" \
+    "$pkgdir/usr/share/icons/hicolor/scalable/apps/greenbox.svg"
+  install -Dm644 "$src/packaging/greenbox.desktop" \
+    "$pkgdir/usr/share/applications/greenbox.desktop"
+  install -Dm644 "$src/README.md" "$pkgdir/usr/share/doc/greenbox/README.md"
+  install -d "$pkgdir/usr/bin"
+  cat > "$pkgdir/usr/bin/greenbox" <<'PY'
+#!/usr/bin/python3
+import sys
+sys.path[0] = "/usr/share/greenbox"
+from greenbox.__main__ import main
+sys.exit(main())
+PY
+  chmod 755 "$pkgdir/usr/bin/greenbox"
+}

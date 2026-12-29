@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.img
+*.part
+*.tar.gz
+*.pkg.tar.*
+dist/
+build/
+*.egg-info/
+SPEC.md
