@@ -98,13 +98,14 @@ A disk with no partition table and contents Linux doesn't recognise looks blank,
 
 ## USB sticks and memory units
 
-Greenbox opens sticks and memory units that a console formatted, like any other drive. To make one from a normal USB stick, which erases it:
+Greenbox opens sticks and memory units that a console formatted, like any other drive. To make one from a normal USB stick, which erases it, unmount it first:
 
 ```
+udisksctl unmount -b /dev/sdX1
 greenbox memory-unit --erase-foreign /dev/sdX
 ```
 
-You type the device path to confirm. A stick with nothing on it can also be formatted in the window. Consoles are reported to accept only sticks of up to 4 GB; Greenbox refuses to format 8 GB or more this way. One 256 MB stick formatted by Greenbox has been tried on a console, and it worked. If yours is not accepted, format it on the console and open it here.
+You type the device path to confirm. This is a quick format: old files are no longer listed, but recovery tools may still find them. A stick with nothing on it can also be formatted in the window. Consoles are reported to accept only sticks of up to 4 GB; Greenbox refuses to format 8 GB or more this way. One 256 MB stick formatted by Greenbox has been tried on a console, and it worked. If yours is not accepted, format it on the console and open it here.
 
 Memory units made with Greenbox 0.3.0 store their cluster size in a way consoles may not understand. They still open here; to convert one, copy the files off and run `greenbox memory-unit` on it.
 
