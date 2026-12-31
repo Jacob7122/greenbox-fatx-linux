@@ -429,7 +429,7 @@ class FormatPartitionDialog(EraseDialog):
         small = letter == "FATX" and size < F_START
         fixed = letter in FIXED_LETTERS
         default = 16384 if fixed or small else formatting.default_cluster_size(size)
-        choices = (16,) if fixed else (2, 4, 8, 16) if small else (16, 32, 64, 128)
+        choices = (16,) if fixed else (4, 8, 16) if small else (16, 32, 64, 128)
         self.cluster = QComboBox()
         for kib in choices:
             self.cluster.addItem(f"{kib} KiB" + (" (recommended)" if kib * 1024 == default and not fixed else ""), kib * 1024)
@@ -512,14 +512,14 @@ class MemoryUnitDialog(ToolDialog):
         self.size, self.cluster = QComboBox(), QComboBox()
         for mib in (8, 16, 32, 64, 128, 256, 512, 1024, 2048):
             self.size.addItem(human_size(mib << 20).replace(".0", "") + (", retail size" if mib == 8 else ""), mib << 20)
-        for kib in (16, 8, 4, 2):
+        for kib in (16, 8, 4):
             self.cluster.addItem(f"{kib} KiB", kib << 10)
         form = QFormLayout()
         form.addRow("Save as", self.file)
         form.addRow("Size", self.size)
         form.addRow("Cluster size", self.cluster)
         self.body.addLayout(form)
-        self.body.addWidget(note_label("Not verified on a console: which cluster sizes a real Xbox accepts on a memory unit has "
+        self.body.addWidget(note_label("Consoles use 16 KiB clusters on memory units. Whether they accept other sizes has "
                                        "not been tested."))
         self.problem = note_label()
         self.body.addWidget(self.problem)

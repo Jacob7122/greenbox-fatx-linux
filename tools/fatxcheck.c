@@ -360,7 +360,8 @@ static void check_volume(u64 off, u64 size, u32 want_bpc)
             problem("SUPER", "superblock padding at 0x%x is not FF", i);
             break;
         }
-    v.bpc = spc * 512ULL;
+    /* memory units start at byte 0 and count in 4096-byte sectors */
+    v.bpc = spc * (!off && spc <= 4 ? 4096ULL : 512ULL);
     if (want_bpc && v.bpc != want_bpc)
         problem("SUPER", "cluster size is %llu, expected %u", (unsigned long long)v.bpc, want_bpc);
 

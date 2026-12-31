@@ -7,7 +7,8 @@ from dataclasses import dataclass, field
 from datetime import datetime
 
 from .blockio import BlockIO, FatxError, ReadOnly
-from .disk import (F_START, FIXED, FIXED_CLUSTER, LABELS, LBA28_END, MIN_PARTITION, SECTOR)
+from .disk import (F_START, FIXED, FIXED_CLUSTER, LABELS, LBA28_END, MIN_PARTITION, MIN_UNIT, SECTOR,
+                   UNIT_SECTOR)
 from .fatx import (_CHUNK, MAX_FILE, BadName, Cancelled, Corrupt, Exists, NoSpace, NotFound,
                    Volume, _geometry, _tick, check_name, default_cluster_size, plan_tree)
 
@@ -20,7 +21,7 @@ PRESETS = {
 }
 _MAX_BYTES = 0xFFFFFFFF * SECTOR
 _MAX_ENTRIES = 500_000
-_MU_CLUSTERS = (2 << 10, 4 << 10, 8 << 10, 16 << 10)
+_MU_CLUSTERS = (4 << 10, 8 << 10, 16 << 10)
 
 
 @dataclass
@@ -426,6 +427,8 @@ def format_partition(disk, letter, cluster_size=None, wipe=False, preload=None, 
         raise FatxError(f"the disk is too small to hold all of partition {p.letter}")
     bpc = cluster_size or (FIXED_CLUSTER if p.letter in FIXED else default_cluster_size(size))
     _check_cluster(p.letter, size, bpc)
+    if bpc < disk.sector:
+        raise FatxError("memory units need clusters of at least 4 KB")
     target = PlannedPartition(p.letter, p.label, p.offset, size, bpc)
     sources = _open_sources({p.letter: preload} if preload else None, cancel)
     try:
@@ -438,22 +441,25 @@ def format_partition(disk, letter, cluster_size=None, wipe=False, preload=None, 
 
 # ---- memory units
 
-def format_memory_unit(io, cluster_size=None):
-    """Make the whole of io one FATX partition, erasing it. Clusters of 2 to 16 KB.
+def format_memory_unit(io, cluster_size=None, *, clear_foreign=False):
+    """Make the whole of io, an image or a USB stick, one FATX partition, erasing it.
 
-    UNVERIFIED: retail memory units use small clusters, but which sizes a console accepts has not
-    been tested on hardware. The default is 16 KB.
+    The default of 16 KB clusters is what consoles write (github.com/mborgerson/fatx/issues/57).
+    UNVERIFIED: whether a console accepts 4 and 8 KB. clear_foreign also removes PC signatures.
     """
     if not io.writable:
         raise ReadOnly("the disk is open read-only")
     bpc = cluster_size or 16 << 10
     if bpc not in _MU_CLUSTERS:
-        raise FatxError("memory units use clusters of 2, 4, 8 or 16 KB")
+        raise FatxError("memory units use clusters of 4, 8 or 16 KB")
     if io.size >= F_START:
-        raise FatxError("this is too large for a memory unit")
-    if io.size < 256 << 10:
+        raise FatxError("this is too large for a memory unit; the limit is 8 GB")
+    if io.size < MIN_UNIT:
         raise FatxError("a memory unit needs at least 256 KB")
-    Volume.format(io, 0, io.size, bpc)
+    if clear_foreign:  # as cmd_format does: btrfs and others near the start, GPT and RAID at the end
+        io.zero(0, min(io.size, 0x80000))
+        io.zero(io.size - 0x20000, 0x20000)
+    Volume.format(io, 0, io.size, bpc, UNIT_SECTOR)
 
 
 def create_memory_unit(path, size, cluster_size=None):

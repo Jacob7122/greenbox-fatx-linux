@@ -1,6 +1,6 @@
 # Greenbox
 
-Greenbox opens original Xbox (FATX) hard drives, memory unit images and disk images on Linux, in a window or from the terminal.
+Greenbox opens original Xbox (FATX) hard drives, memory units, USB sticks and disk images on Linux, in a window or from the terminal.
 
 > **Early version, tested on disk images only.** It has not been tried on a real Xbox drive yet. Back up your drive before you change anything, and please report what works and what doesn't.
 >
@@ -18,7 +18,7 @@ Greenbox opens original Xbox (FATX) hard drives, memory unit images and disk ima
 - View, save, restore, write or remove the partition table
 - List deleted files and copy them to your computer
 - Check a partition for damage and repair it, with an undo file
-- Make disk images and memory unit images
+- Make disk images and memory unit images, and format USB sticks as memory units
 - Read a console's EEPROM backup
 - Show drive details, drive health and raw sectors
 - Build a drive for a modified console step by step: format it, copy your own files on, and check every copy
@@ -96,9 +96,23 @@ It warns about missing or damaged files, but a clean result is not a promise tha
 
 A disk with no partition table and contents Linux doesn't recognise looks blank, so always check the model and size.
 
+## USB sticks and memory units
+
+Greenbox opens sticks and memory units that a console formatted, like any other drive. To make one from a normal USB stick, which erases it:
+
+```
+greenbox memory-unit --erase-foreign /dev/sdX
+```
+
+You type the device path to confirm. A stick with nothing on it can also be formatted in the window. Consoles are reported to accept only sticks of up to 4 GB; Greenbox refuses to format 8 GB or more this way. Sticks made by Greenbox have not been tried on a console yet. If one is not accepted, format it on the console and open it here.
+
+Memory units made with Greenbox 0.3.0 store their cluster size in a way consoles may not understand. They still open here; to convert one, copy the files off and run `greenbox memory-unit` on it.
+
+Xbox 360 sticks are not supported.
+
 ## Large drives
 
-F and G need a modified console. Partitions over 1 TiB use 128 KB clusters, which only some BIOSes can read. The layout of the extended partition table, and cluster sizes for memory units, have not been checked against real hardware.
+F and G need a modified console. Partitions over 1 TiB use 128 KB clusters, which only some BIOSes can read. The layout of the extended partition table has not been checked against real hardware.
 
 ## Terminal
 

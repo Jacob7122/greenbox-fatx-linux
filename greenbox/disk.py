@@ -5,7 +5,7 @@ import threading
 from dataclasses import dataclass
 
 from .blockio import BlockIO, FatxError
-from .fatx import Corrupt, Exists, NoSpace, NotFound, ReadOnly, Volume
+from .fatx import Corrupt, Exists, NoSpace, NotFound, ReadOnly, Volume, sector_size
 
 SECTOR = 512
 FIXED = {
@@ -26,6 +26,8 @@ LABELS = {"X": "Cache X", "Y": "Cache Y", "Z": "Cache Z", "C": "System", "E": "D
           "F": "Extended F", "G": "Extended G", "FATX": "FATX partition"}
 FIXED_CLUSTER = 16 << 10
 MIN_PARTITION = 1 << 20
+MIN_UNIT = 256 << 10
+UNIT_SECTOR = 4096
 _TABLE_ENTRY = struct.Struct("<16sIIII")
 
 
@@ -84,10 +86,11 @@ class Disk:
 
     def _scan(self):
         size = self.io.size
-        self._declared, self.has_table = {}, False
+        self._declared, self.has_table, self.sector = {}, False, SECTOR
         if self._has_fatx(0):
             self.partitions = [Partition("FATX", 0, size, LABELS["FATX"], True, False)]
             self._declared["FATX"] = size
+            self.sector = sector_size(self.io, 0, size)
             return
         table = self._read_table()
         self.has_table = table is not None
@@ -110,6 +113,10 @@ class Disk:
             self._declared[letter] = s
             self.partitions.append(Partition(letter, o, s if formatted else min(s, size - o), label,
                                              formatted, bool(table) and letter in table))
+        if MIN_UNIT <= size < F_START and not self.looks_like_xbox:
+            # Too small for a hard disk, so a blank memory unit or USB stick.
+            self.partitions = [Partition("FATX", 0, size, LABELS["FATX"], False, False)]
+            self._declared, self.sector = {"FATX": size}, UNIT_SECTOR
 
     @property
     def looks_like_xbox(self):
@@ -148,7 +155,7 @@ class Disk:
                 cluster_size = FIXED_CLUSTER
             self._volumes.pop(p.letter, None)
             try:
-                Volume.format(self.io, p.offset, size, cluster_size)
+                Volume.format(self.io, p.offset, size, cluster_size, self.sector)
             finally:
                 p.formatted = self._has_fatx(p.offset)
 

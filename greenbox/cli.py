@@ -343,6 +343,18 @@ def _agree_to_erase(source: str):
     return device
 
 
+@contextlib.contextmanager
+def _open_to_erase(source: str, erase_foreign: bool):
+    """-> (disk, the PC disk the user agreed to erase or None)"""
+    agreed = _agree_to_erase(source) if erase_foreign and not os.path.isfile(source) else None
+    with contextlib.closing(open_disk(source, writable=True, allow_foreign=agreed is not None)) as disk:
+        # Names like /dev/sdb can move to another disk while the question
+        # is on screen. The disk is held open now, so this comparison lasts.
+        if agreed and agreed not in devices.list_devices():
+            raise FatxError(f"{agreed.path} changed since you confirmed; nothing was erased")
+        yield disk, agreed
+
+
 def _preloads(items, letter=None, option="--preload") -> dict:
     """["E=folder"] -> {"E": "folder"}"""
     found = {}
@@ -384,16 +396,7 @@ def cmd_format(args) -> int:
         raise FatxError("--preset, --f-size, --g-size and --no-table are for a whole disk")
     if not whole and args.erase_foreign:
         raise FatxError("--erase-foreign is for a whole disk")
-    agreed = None
-    if args.erase_foreign and not os.path.isfile(args.source):
-        agreed = _agree_to_erase(args.source)
-    with contextlib.closing(open_disk(args.source, writable=True,
-                                      allow_foreign=agreed is not None)) as disk:
-        if agreed:
-            # Names like /dev/sdb can move to another disk while the question
-            # is on screen. The disk is held open now, so this comparison lasts.
-            if agreed not in devices.list_devices():
-                raise FatxError(f"{agreed.path} changed since you confirmed; nothing was erased")
+    with _open_to_erase(args.source, args.erase_foreign) as (disk, agreed):
         if extra:
             from . import formatting
             letter = None if whole else split_target(disk, args.partition.rstrip(":") + ":")[0].letter
@@ -667,13 +670,18 @@ def cmd_repair(args) -> int:
 
 def cmd_memory_unit(args) -> int:
     from . import formatting
+    if args.size and args.erase_foreign:
+        raise FatxError("--erase-foreign is for a USB stick, not a new image")
     if args.size:
         formatting.create_memory_unit(args.image, args.size, args.cluster_size)
         print(f"created {args.image} ({human(args.size)})")
         return 0
-    with contextlib.closing(open_disk(args.image, writable=True)) as disk:
-        confirm(f"Erase {args.image} and make it a memory unit.", os.path.basename(args.image), args.yes)
-        formatting.format_memory_unit(disk.io, args.cluster_size)
+    with _open_to_erase(args.image, args.erase_foreign) as (disk, agreed):
+        if disk.io.size > 4 << 30:
+            print("note: consoles are reported to accept only sticks of up to 4 GB", file=sys.stderr)
+        if not agreed:
+            confirm(f"Erase {args.image} and make it a memory unit.", os.path.basename(args.image), args.yes)
+        formatting.format_memory_unit(disk.io, args.cluster_size, clear_foreign=agreed is not None)
         disk.reload()
     print("formatted")
     return 0
@@ -902,10 +910,12 @@ def build_parser() -> argparse.ArgumentParser:
                    help="undo although the disk changed (only after a cut-off repair)")
     p.add_argument("--yes", action="store_true", help="do not ask")
     p = add("memory-unit", cmd_memory_unit, "make a memory unit image, or format an existing one "
-            "(cluster sizes not verified on hardware)", source=False)
-    p.add_argument("image")
+            "or a USB stick (not verified on hardware)", source=False)
+    p.add_argument("image", help="image file, or a USB stick such as /dev/sdX")
     p.add_argument("size", nargs="?", type=parse_size, help="for a new image, for example 8M")
-    p.add_argument("--cluster-size", type=parse_size, help="2K, 4K, 8K or 16K")
+    p.add_argument("--cluster-size", type=parse_size, help="4K, 8K or 16K (default)")
+    p.add_argument("--erase-foreign", action="store_true",
+                   help="allow erasing a stick with PC data; asks you to type its path")
     p.add_argument("--yes", action="store_true", help="do not ask")
     p = add("eeprom", cmd_eeprom, "show a console's EEPROM backup", source=False)
     p.add_argument("file")

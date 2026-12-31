@@ -299,9 +299,30 @@ class Cli(unittest.TestCase):
         self.ok("memory-unit", mu, "8M", "--cluster-size", "4K")
         self.assertIn("4K clusters", self.ok("info", mu))
         self.fails("memory-unit", mu)
-        self.ok("memory-unit", mu, "--cluster-size", "2K", stdin="mu\n")
-        self.assertIn("2K clusters", self.ok("info", mu))
+        self.ok("memory-unit", mu, "--cluster-size", "8K", stdin="mu\n")
+        self.assertIn("8K clusters", self.ok("info", mu))
         self.fails("memory-unit", mu, "8M")
+
+    def test_memory_unit_on_a_pc_stick(self):
+        self.img = str(self.dir / "stick")
+        with open(self.img, "xb") as f:
+            f.truncate(5 << 30)
+            for at, data in ((3, b"MSDOS5.0"), (510, b"\x55\xaa"), (0x10040, b"_BHRfS_M"), ((5 << 30) - 512, b"EFI PART")):
+                f.seek(at)
+                f.write(data)
+        make = ("memory-unit", "--yes", "--erase-foreign", "/dev/sdq")
+        with self.pc_disk(size=5 << 30) as op:
+            self.fails(*make, stdin="yes\n")
+            op.assert_not_called()
+            self.ok(*make, stdin="/dev/sdq\n")
+            op.assert_called_once_with("/dev/sdq", True, allow_foreign=True)
+        self.assertIn("16K clusters", self.ok("info", self.img))
+        self.ok("check", self.img)
+        with open(self.img, "rb") as f:
+            for at in (0x10040, (5 << 30) - 512):
+                f.seek(at)
+                self.assertEqual(f.read(8), bytes(8))
+        self.fails("memory-unit", self.dir / "new", "8M", "--erase-foreign")
 
     def test_format_presets(self):
         tree = self.dir / "dash"

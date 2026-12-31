@@ -571,6 +571,17 @@ class GuiTest(unittest.TestCase):
         self.assertEqual("".join(i.letter for i in self.win.infos if i.formatted), "CEXYZFG")
         self.assertEqual(self.win.errors, [])
 
+    def test_blank_stick(self):
+        stick = self.dir / "stick.img"
+        with open(stick, "xb") as f:
+            f.truncate(64 << 20)
+        self.image = str(stick)
+        self.open()
+        self.accept(FormatPartitionDialog=lambda d: None)
+        self.win.unformatted_button.click()
+        self.idle()
+        self.assertEqual((self.win.errors, [i.formatted for i in self.win.infos]), ([], [True]))
+
     def test_sector_viewer(self):
         self.open(writable=False)
         dialog = gui_tools.SectorDialog(self.win, self.win.disk, [])

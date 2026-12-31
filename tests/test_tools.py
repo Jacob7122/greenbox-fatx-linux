@@ -583,18 +583,58 @@ class Formatting(Base):
 
     def test_memory_units(self):
         for size in (8 << 20, 64 << 20):
-            for bpc in (2048, 4096, 8192, 16384):
+            for bpc in (4096, 8192, 16384):
                 path = self.small(f"{size}-{bpc}", size, bpc)
                 vol = self.volume(path)
                 self.put(vol, "/save", os.urandom(33_333))
                 self.assertEqual(vol.cluster_size, bpc)
                 self.assertEqual(problems(path), [])
-        for args in ((8 << 20, 512), (1000, None), (-5, None), (F_START, None)):
+        for args in ((8 << 20, 2048), (1000, None), (-5, None), (F_START, None)):
             with self.subTest(args), self.assertRaises(FatxError):
                 formatting.create_memory_unit(self.dir / "bad", *args)
             self.assertFalse((self.dir / "bad").exists())
         with self.assertRaisesRegex(FatxError, "exists"):
             formatting.create_memory_unit(path, 8 << 20)
+
+    def test_unit_formatted_by_a_console(self):
+        """Its superblock says 4 sectors of 4096 bytes. 0.3.0 wrote 4 of 512 for 2 KB clusters."""
+        for size in (8 << 20, 64 << 20, 4 << 30):
+            for sector, bpc in ((4096, 16384), (512, 2048)):
+                with self.subTest(size=size, sector=sector):
+                    path = self.dir / f"{size}-{sector}"
+                    with open(path, "xb") as f:
+                        f.truncate(size)
+                    with BlockIO(path, writable=True) as io:
+                        Volume.format(io, 0, size, bpc, sector)
+                        self.assertEqual(io.pread(8, 4), b"\4\0\0\0")
+                    for i in range(3):  # empty, then with files
+                        with Disk(BlockIO(path, writable=True)) as disk:
+                            vol = disk.volume("FATX")
+                            self.assertEqual((vol.cluster_size, disk.sector), (bpc, sector))
+                            self.assertEqual(len(vol.listdir("/")), i)
+                            self.put(vol, f"/save{i}", b"x" * 2_400_000)
+
+    def test_blank_stick(self):
+        path = self.dir / "stick"
+        with open(path, "xb") as f:
+            f.truncate(64 << 20)
+        with Disk(BlockIO(path, writable=True)) as disk:
+            self.assertEqual([(p.letter, p.formatted) for p in disk.partitions], [("FATX", False)])
+            with self.assertRaisesRegex(FatxError, "4 KB"):
+                formatting.format_partition(disk, "FATX", 2048)
+            formatting.format_partition(disk, "FATX")
+            self.assertEqual(disk.io.pread(8, 4), b"\4\0\0\0")
+        self.assertEqual(problems(path), [])
+
+    def test_partition_dump_keeps_hard_disk_sectors(self):
+        path = self.dir / "dump"
+        with open(path, "xb") as f:
+            f.truncate(64 << 20)
+        with BlockIO(path, writable=True) as io:
+            Volume.format(io, 0, io.size, 16384)
+        with Disk(BlockIO(path, writable=True)) as disk:
+            formatting.format_partition(disk, "FATX", wipe=True)
+            self.assertEqual(disk.io.pread(8, 4), b"\x20\0\0\0")
 
 
 class Repairs(Base):

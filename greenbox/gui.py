@@ -1390,6 +1390,7 @@ class MainWindow(ToolsMixin, QMainWindow):
             return  # still loading
         whole = not any(i.formatted for i in self.infos)
         if whole:
+            whole = not info or info.letter != "FATX"  # a blank memory unit or USB stick
             title, text = "No Xbox partitions here", "This disk is blank, or it belongs to something other than an original Xbox."
         elif info.error:
             title, text = f"{info.letter}: cannot be read", info.error

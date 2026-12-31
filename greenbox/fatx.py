@@ -110,6 +110,25 @@ def _geometry(size, bpc):
     return width, fat, max(0, (size - _PAGE - fat) // bpc)
 
 
+def sector_size(io, offset, size):
+    """Bytes per sector in a superblock's cluster size. Consoles count in 4096-byte sectors on memory
+    units and USB sticks, which start at byte 0, and in 512-byte sectors on hard disks."""
+    spc = struct.unpack("<I", io.pread(offset + 8, 4))[0]
+    if offset or spc not in (1, 2, 4):
+        return 512
+
+    def has_root(unit):
+        try:
+            slot = io.pread(_PAGE + _geometry(size, spc * unit)[1], 64)
+        except FatxError:
+            return False
+        n = slot[0]
+        return slot == b"\xff" * 64 or n == 0xE5 or 1 <= n <= MAX_NAME and min(slot[2:2 + n]) >= 0x20
+
+    # Also a partition with clusters of 2 KB or less, such as a unit made by Greenbox 0.3.0.
+    return 512 if has_root(512) and not has_root(4096) else 4096
+
+
 def _split(path):
     parts = [p for p in path.split("/") if p and p != "."]
     if ".." in parts:
@@ -258,7 +277,7 @@ class Volume:
             raise Corrupt("not a FATX partition (no FATX signature)")
         if not 1 <= spc <= 1024 or spc & (spc - 1):
             raise Corrupt(f"invalid cluster size in the superblock ({spc} sectors)")
-        self.cluster_size = bpc = spc * 512
+        self.cluster_size = bpc = spc * sector_size(io, offset, size)
         width, fat_bytes, self.total_clusters = _geometry(size, bpc)
         if not 1 <= self._root <= self.total_clusters:
             raise Corrupt("the root directory lies outside the partition")
@@ -1170,10 +1189,10 @@ class Volume:
             self._io.flush()
 
     @staticmethod
-    def format(io, offset, size, cluster_size=None):
-        """Erase the partition and write an empty filesystem."""
+    def format(io, offset, size, cluster_size=None, sector=512):
+        """Erase the partition and write an empty filesystem. For sector, see sector_size."""
         bpc = cluster_size or default_cluster_size(size)
-        if bpc & (bpc - 1) or not 512 <= bpc <= 512 * 1024:
+        if bpc & (bpc - 1) or not sector <= bpc <= 512 * 1024:
             raise FatxError(f"invalid cluster size {bpc}")
         width, fat_bytes, total = _geometry(size, bpc)
         if total < 1:
@@ -1185,6 +1204,6 @@ class Volume:
         io.pwrite(offset + _PAGE, (b"\xf8" + b"\xff" * 7)[:2 * width])  # media marker, root folder
         io.pwrite(offset + _PAGE + fat_bytes, b"\xff" * bpc)
         io.flush()
-        head = struct.pack("<4sIIIH", b"FATX", secrets.randbits(32), bpc // 512, 1, 0)
+        head = struct.pack("<4sIIIH", b"FATX", secrets.randbits(32), bpc // sector, 1, 0)
         io.pwrite(offset, head.ljust(_PAGE, b"\xff"))
         io.flush()
