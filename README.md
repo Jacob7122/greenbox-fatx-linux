@@ -2,7 +2,7 @@
 
 Greenbox opens original Xbox (FATX) hard drives, memory units, USB sticks and disk images on Linux, in a window or from the terminal.
 
-> **Early version, tested on disk images only.** It has not been tried on a real Xbox drive yet. Back up your drive before you change anything, and please report what works and what doesn't.
+> **Early version, tested mostly on disk images.** On real hardware, reading, writing and locking have worked on a hard drive, and two USB sticks have worked, one of them formatted by Greenbox and used on a console. Back up your drive before you change anything, and please report what works and what doesn't.
 >
 > Greenbox is an independent project. It is not affiliated with, or endorsed by, Microsoft or FATXplorer, and contains no code from either.
 
@@ -51,7 +51,7 @@ This installs for your user only, under `~/.local`. Run it again to update; `./u
 
 ## Connect an Xbox drive
 
-1. A drive from an unmodified console is locked with a password tied to that console. It cannot be read until it is unlocked. Greenbox can try this (Tools menu, or `greenbox security`), but the feature has never been tested on a real drive.
+1. A drive from an unmodified console is locked with a password tied to that console. It cannot be read until it is unlocked. Greenbox can try this (Tools menu, or `greenbox security`), but the feature is experimental: only locking has been tried on a real drive.
 2. Connect the drive with a SATA or USB adapter. Many USB adapters cannot unlock drives.
 3. Open it read-only first. Check that the partitions and files look right.
 4. Make a backup before you turn changes on.
@@ -62,7 +62,7 @@ This installs for your user only, under `~/.local`. Run it again to update; `./u
 
 A console with its original BIOS, softmodded ones included, only accepts a drive locked with that console's own key. Most consoles with a modchip or custom BIOS don't need this.
 
-**This is experimental and has only been tested on simulated drives. A failed lock can leave you unable to use the drive, so try it on a spare one first.**
+**This is experimental. Locking has worked on a real drive, but it has had little testing. A failed lock can leave you unable to use the drive, so try it on a spare one first.**
 
 You need the console's EEPROM backup or hard disk key. Use the drive password window in the Tools menu, or:
 
@@ -104,7 +104,7 @@ Greenbox opens sticks and memory units that a console formatted, like any other 
 greenbox memory-unit --erase-foreign /dev/sdX
 ```
 
-You type the device path to confirm. A stick with nothing on it can also be formatted in the window. Consoles are reported to accept only sticks of up to 4 GB; Greenbox refuses to format 8 GB or more this way. Sticks made by Greenbox have not been tried on a console yet. If one is not accepted, format it on the console and open it here.
+You type the device path to confirm. A stick with nothing on it can also be formatted in the window. Consoles are reported to accept only sticks of up to 4 GB; Greenbox refuses to format 8 GB or more this way. One 256 MB stick formatted by Greenbox has been tried on a console, and it worked. If yours is not accepted, format it on the console and open it here.
 
 Memory units made with Greenbox 0.3.0 store their cluster size in a way consoles may not understand. They still open here; to convert one, copy the files off and run `greenbox memory-unit` on it.
 

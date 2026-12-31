@@ -4,7 +4,7 @@ For the owner of a console, with the password worked out from that console's own
 key (see eeprom.py). It can read the state, unlock until the next power cycle,
 remove the password, and set it, which a console with a stock BIOS requires.
 Nothing here can set the master password, use the Maximum level, freeze or erase.
-Never tried on a real drive yet.
+Locking has worked on a real drive; unlocking has not been tried on one.
 
 The kernel lets only root send these commands, so a small helper (this same file)
 runs through pkexec. The request, password included, goes to it over stdin: the

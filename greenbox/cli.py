@@ -755,7 +755,7 @@ def cmd_security(args) -> int:
                     "An unmodified console will not accept the disk without it.", args.source, args.yes,
                     "Only that console's key can put it back.")
             state = atasec.disable(args.source, password, power_cycled=args.power_cycled)
-    print("EXPERIMENTAL: this has not been tried on a real drive", file=sys.stderr)
+    print("EXPERIMENTAL: this has had little testing on real drives", file=sys.stderr)
     print(f"{clean(state.model.strip())}")
     for name in ("supported", "enabled", "locked", "frozen", "expired"):
         print(f"{name:<11}{'yes' if getattr(state, name) else 'no'}")
@@ -910,7 +910,7 @@ def build_parser() -> argparse.ArgumentParser:
                    help="undo although the disk changed (only after a cut-off repair)")
     p.add_argument("--yes", action="store_true", help="do not ask")
     p = add("memory-unit", cmd_memory_unit, "make a memory unit image, or format an existing one "
-            "or a USB stick (not verified on hardware)", source=False)
+            "or a USB stick", source=False)
     p.add_argument("image", help="image file, or a USB stick such as /dev/sdX")
     p.add_argument("size", nargs="?", type=parse_size, help="for a new image, for example 8M")
     p.add_argument("--cluster-size", type=parse_size, help="4K, 8K or 16K (default)")

@@ -1289,7 +1289,7 @@ RECOVERY_FILES = "Drive recovery files (*.json);;All files (*)"
 class SecurityDialog(ToolDialog):
     def __init__(self, window):
         super().__init__("Lock or Unlock Drive (Experimental)", "Lock or unlock an Xbox drive",
-                         "Experimental, and never tried on a real drive yet. A console with its original BIOS needs its drive locked "
+                         "Experimental, with little testing on real drives. A console with its original BIOS needs its drive locked "
                          "with a password made from the console's own key. Use the EEPROM backup or key of the console this drive "
                          "belongs to.", "", window, 600)
         self.main, self.state, self.key, self.password = window, None, None, None
